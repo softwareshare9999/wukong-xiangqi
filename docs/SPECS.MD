@@ -27,6 +27,7 @@
  # Interfaces
  - Web browser
  - UCI Cyclone protocol (works with Xboard/Winboard via uci2wb adapter)
+ - Native Rust UCI engine (see engine-rs)
  
  # GUI
  - play/edit modes

@@ -34,6 +34,11 @@
   <a href="https://github.com/maksimKorzh/wukong-xiangqi/tree/main/puzzle_generator">Puzzle generator</a>
 </p>
 <hr>
+<h3 align="center">Native Rust engine</h3>
+<p align="center">
+  <a href="https://github.com/maksimKorzh/wukong-xiangqi/tree/main/engine-rs">Rust port (UCI, builds for Windows/Linux/macOS/Android)</a>
+</p>
+<hr>
 <h3 align="center">Misc</h3>
 <p align="center">
   <a href="https://github.com/maksimKorzh/wukong-xiangqi/blob/main/docs/ABOUT.MD">About</a> |

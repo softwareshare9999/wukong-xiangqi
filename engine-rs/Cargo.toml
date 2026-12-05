@@ -1,0 +1,25 @@
+[package]
+name = "wukong-xiangqi"
+version = "1.0.0"
+edition = "2021"
+rust-version = "1.70"
+description = "Rust port of the Wukong Xiangqi engine (UCI binary + library)"
+license = "MIT"
+readme = "README.md"
+
+[lib]
+name = "wukong_xiangqi"
+path = "src/lib.rs"
+# cdylib is what Android (JNI/NDK) and other native hosts link against.
+crate-type = ["rlib", "cdylib"]
+
+[[bin]]
+# Distinct from the lib name to avoid cargo's output-filename collision.
+name = "wukong-engine"
+path = "src/main.rs"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
