@@ -18,6 +18,7 @@ jobs:
   build:
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -50,17 +51,6 @@ jobs:
             bin: wukong-engine
             lib: libwukong_xiangqi.so
             cross_packages: gcc-aarch64-linux-gnu libc6-dev-arm64-cross
-          - name: macos-arm64
-            os: macos-14
-            target: aarch64-apple-darwin
-            bin: wukong-engine
-            lib: libwukong_xiangqi.dylib
-            run_tests: true
-          - name: macos-x64
-            os: macos-14
-            target: x86_64-apple-darwin
-            bin: wukong-engine
-            lib: libwukong_xiangqi.dylib
 
     steps:
       - uses: actions/checkout@v4
@@ -132,10 +122,92 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  # ------------------------------------------------------------------ macos
+  # macos-latest is Apple Silicon, so build both architectures on one runner
+  # and also combine them into a universal binary.
+  macos:
+    name: macos
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust and macOS targets
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+
+      - name: Run tests
+        shell: bash
+        working-directory: engine-rs
+        run: cargo test --release
+
+      - name: Build both architectures
+        shell: bash
+        working-directory: engine-rs
+        run: |
+          set -euo pipefail
+          cargo build --release --target aarch64-apple-darwin
+          cargo build --release --target x86_64-apple-darwin
+
+      - name: Stage artifacts
+        shell: bash
+        run: |
+          set -euo pipefail
+          for pair in "aarch64-apple-darwin:macos-arm64" "x86_64-apple-darwin:macos-x64"; do
+            target="${pair%%:*}"
+            platform="${pair##*:}"
+            out="dist/$platform"
+            mkdir -p "$out"
+            cp "engine-rs/target/$target/release/wukong-engine" "$out/"
+            cp "engine-rs/target/$target/release/libwukong_xiangqi.dylib" "$out/"
+            cp engine-rs/README.md "$out/README.md"
+          done
+
+          mkdir -p dist/macos-universal
+          lipo -create \
+            engine-rs/target/aarch64-apple-darwin/release/wukong-engine \
+            engine-rs/target/x86_64-apple-darwin/release/wukong-engine \
+            -output dist/macos-universal/wukong-engine
+          lipo -create \
+            engine-rs/target/aarch64-apple-darwin/release/libwukong_xiangqi.dylib \
+            engine-rs/target/x86_64-apple-darwin/release/libwukong_xiangqi.dylib \
+            -output dist/macos-universal/libwukong_xiangqi.dylib
+          cp engine-rs/README.md dist/macos-universal/README.md
+          file dist/macos-universal/*
+
+      - name: Upload macos-arm64
+        uses: actions/upload-artifact@v4
+        with:
+          name: engine-macos-arm64
+          path: dist/macos-arm64
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Upload macos-x64
+        uses: actions/upload-artifact@v4
+        with:
+          name: engine-macos-x64
+          path: dist/macos-x64
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Upload macos-universal
+        uses: actions/upload-artifact@v4
+        with:
+          name: engine-macos-universal
+          path: dist/macos-universal
+          if-no-files-found: error
+          retention-days: 7
+
   # ---------------------------------------------------------------- android
   android:
     name: android
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
 
@@ -185,9 +257,12 @@ jobs:
           retention-days: 7
 
   # ---------------------------------------------------------------- package
+  # Always runs so a single platform failing still produces a download, but it
+  # fails at the end when an expected platform is missing.
   package:
     name: package
-    needs: [build, android]
+    needs: [build, macos, android]
+    if: always()
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -203,14 +278,36 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          shopt -s nullglob
+
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' engine-rs/Cargo.toml | head -n1)
           name="wukong-xiangqi-engine-${version}"
 
+          dirs=(bundle/*)
+          if [ ${#dirs[@]} -eq 0 ]; then
+            echo "::error::no engine artifacts were downloaded"
+            exit 1
+          fi
+
           mkdir -p "$name"
-          shopt -s nullglob
-          for dir in bundle/*; do
-            dest="$name/$(basename "$dir" | sed 's/^engine-//')"
-            mv "$dir" "$dest"
+          declare -A included=()
+          for dir in "${dirs[@]}"; do
+            platform=$(basename "$dir" | sed 's/^engine-//')
+            mv "$dir" "$name/$platform"
+            included[$platform]=1
+          done
+
+          required=(
+            windows-x64 windows-x86
+            linux-x64 linux-x64-static linux-arm64
+            macos-arm64 macos-x64 macos-universal
+            android
+          )
+          missing=()
+          for platform in "${required[@]}"; do
+            if [[ -z "${included[$platform]:-}" ]]; then
+              missing+=("$platform")
+            fi
           done
 
           (cd "$name" && find . -type f -exec sha256sum {} + | sort -k2 > SHA256SUMS.txt)
@@ -218,10 +315,30 @@ jobs:
           zip -r -9 "${name}.zip" "$name"
           unzip -l "${name}.zip"
 
+          {
+            echo "### ${name}.zip"
+            echo
+            echo "| Platform | Included |"
+            echo "| --- | --- |"
+            for platform in "${required[@]}"; do
+              if [[ -n "${included[$platform]:-}" ]]; then
+                echo "| \`$platform\` | yes |"
+              else
+                echo "| \`$platform\` | **missing** |"
+              fi
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
+
           echo "archive=${name}.zip" >> "$GITHUB_OUTPUT"
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
+          if [ ${#missing[@]} -gt 0 ]; then
+            echo "::error::missing platforms: ${missing[*]}"
+            exit 1
+          fi
+
       - name: Upload combined archive
+        if: steps.archive.outputs.archive != ''
         uses: actions/upload-artifact@v4
         with:
           name: ${{ steps.archive.outputs.archive }}
@@ -230,7 +347,7 @@ jobs:
           retention-days: 30
 
       - name: Attach archive to release
-        if: startsWith(github.ref, 'refs/tags/')
+        if: startsWith(github.ref, 'refs/tags/') && steps.archive.outputs.archive != ''
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
