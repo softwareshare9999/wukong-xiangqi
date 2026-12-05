@@ -27,7 +27,9 @@ Targets produced by the workflow:
 | `linux-x64/`, `linux-arm64/` | `wukong-engine`, `libwukong_xiangqi.so` |
 | `linux-x64-static/` | `wukong-engine` (statically linked, runs on any x64 Linux) |
 | `macos-arm64/`, `macos-x64/` | `wukong-engine`, `libwukong_xiangqi.dylib` |
+| `macos-universal/` | fat Mach-O binary + dylib (arm64 + x86_64) |
 | `android/arm64-v8a`, `armeabi-v7a`, `x86_64`, `x86` | `libwukong_xiangqi.so` |
+| `SHA256SUMS.txt` | checksums of every packaged file |
 
 Pushing a tag matching `v*` also attaches the same zip to a GitHub release.
 
