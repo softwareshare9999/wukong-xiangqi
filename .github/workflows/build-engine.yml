@@ -112,6 +112,7 @@ jobs:
             cp "$release/${{ matrix.lib }}" "$out/"
           fi
           cp engine-rs/README.md "$out/README.md"
+          cp opening_book_generator/opening_book.txt "$out/book.txt"
           ls -l "$out"
 
       - name: Upload ${{ matrix.name }}
@@ -165,6 +166,7 @@ jobs:
             cp "engine-rs/target/$target/release/wukong-engine" "$out/"
             cp "engine-rs/target/$target/release/libwukong_xiangqi.dylib" "$out/"
             cp engine-rs/README.md "$out/README.md"
+            cp opening_book_generator/opening_book.txt "$out/book.txt"
           done
 
           mkdir -p dist/macos-universal
@@ -177,6 +179,7 @@ jobs:
             engine-rs/target/x86_64-apple-darwin/release/libwukong_xiangqi.dylib \
             -output dist/macos-universal/libwukong_xiangqi.dylib
           cp engine-rs/README.md dist/macos-universal/README.md
+          cp opening_book_generator/opening_book.txt dist/macos-universal/book.txt
           file dist/macos-universal/*
 
       - name: Upload macos-arm64

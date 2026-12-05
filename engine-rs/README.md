@@ -23,11 +23,11 @@ Targets produced by the workflow:
 
 | Folder in the archive | Contents |
 | --- | --- |
-| `windows-x64/`, `windows-x86/` | `wukong-engine.exe`, `wukong_xiangqi.dll` |
-| `linux-x64/`, `linux-arm64/` | `wukong-engine`, `libwukong_xiangqi.so` |
-| `linux-x64-static/` | `wukong-engine` (statically linked, runs on any x64 Linux) |
-| `macos-arm64/`, `macos-x64/` | `wukong-engine`, `libwukong_xiangqi.dylib` |
-| `macos-universal/` | fat Mach-O binary + dylib (arm64 + x86_64) |
+| `windows-x64/`, `windows-x86/` | `wukong-engine.exe`, `wukong_xiangqi.dll`, `book.txt` |
+| `linux-x64/`, `linux-arm64/` | `wukong-engine`, `libwukong_xiangqi.so`, `book.txt` |
+| `linux-x64-static/` | `wukong-engine` (statically linked, runs on any x64 Linux), `book.txt` |
+| `macos-arm64/`, `macos-x64/` | `wukong-engine`, `libwukong_xiangqi.dylib`, `book.txt` |
+| `macos-universal/` | fat Mach-O binary + dylib (arm64 + x86_64), `book.txt` |
 | `android/arm64-v8a`, `armeabi-v7a`, `x86_64`, `x86` | `libwukong_xiangqi.so` |
 | `SHA256SUMS.txt` | checksums of every packaged file |
 
@@ -73,10 +73,57 @@ Supported commands:
 
 * `uci`, `isready`, `ucinewgame`, `quit`
 * `setoption name Hash value <4..128>` (transposition table size in MiB)
+* `setoption name OwnBook value <true|false>` and `setoption name BookFile value <path>`
 * `position [startpos | fen <fen>] [moves <move> ...]`
 * `go [depth <n>] [movetime <ms>] [wtime <ms> btime <ms> winc <ms> binc <ms> movestogo <n>] [infinite]`
 * `stop` — aborts `go infinite` and returns the best move found so far
 * `perft <depth>` — non-UCI debug command
+
+## Opening book
+
+Books are **not** compiled into the binary; the engine reads a data file. That
+is the same situation as the JavaScript engine, which has no book code at all,
+but the Rust engine adds probing:
+
+| UCI option | Meaning |
+| --- | --- |
+| `OwnBook` | `true` (default) probes the book at the root; `false` always searches |
+| `BookFile` | path to the book, default `book.txt` |
+
+On start-up `opening_book.txt` and then `book.txt` are looked up in the working
+directory (next to the binary when launched from its folder), so the book
+shipped in the release archive is picked up automatically:
+
+```text
+info string loaded book book.txt (15 lines)
+info string book move h2e2
+bestmove h2e2
+```
+
+The book format is one position line per game — exactly the file produced by
+[`../opening_book_generator/generate_opening_book.js`](../opening_book_generator/generate_opening_book.js):
+
+```text
+'h2e2 h9g7 h0g2 i9h9 c3c4 ...',
+'h2e2 b9c7 h0g2 h7f7 g3g4 ...',
+```
+
+Quoting and commas are optional, plain `h2e2 h9g7 ...` lines work, and `#`/`//`
+comments are ignored. Probing returns the most frequent continuation of the
+current move history and stops after 16 plies, so the engine never replays a
+whole recorded game. A book move is validated against the move generator, so a
+stale or corrupted entry falls back to normal search.
+
+To use a book built from your own games, regenerate the file with the JavaScript
+generator and pass it explicitly:
+
+```text
+setoption name BookFile value C:\books\my_opening_book.txt
+```
+
+There is no universal Xiangqi book format (neither ElephantEye `.dat` nor
+commercial GUI books can be read directly), so books have to be in the line
+format above.
 
 ## Cross-compiling
 
@@ -191,7 +238,9 @@ engine-rs/
 
 ## Intentional differences from the JavaScript engine
 
-* `id name` reports `Wukong (Rust) 1.0`.
+* `id name` reports `Wukong (Rust) 1.1`.
+* Opening book support (`OwnBook`/`BookFile`) is new; with no book file loaded
+  the search is unchanged.
 * The debug `time: ... / depth: ...` line printed by `go` is not emitted, and
   the board dump after `position` is the only remaining non-UCI output (it
   matches the JavaScript engine and is tolerated by GUIs).

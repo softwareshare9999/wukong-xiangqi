@@ -1,6 +1,6 @@
 [package]
 name = "wukong-xiangqi"
-version = "1.0.0"
+version = "1.1.0"
 edition = "2021"
 rust-version = "1.70"
 description = "Rust port of the Wukong Xiangqi engine (UCI binary + library)"

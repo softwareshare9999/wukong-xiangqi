@@ -14,6 +14,7 @@ use crate::{Engine, TimeControl, RED, START_FEN, VERSION};
 pub fn run() {
     let mut engine = Engine::new();
     engine.set_verbose(true);
+    load_default_book(&mut engine);
 
     let stop_flag = Arc::new(AtomicBool::new(false));
     engine.set_stop_flag(Arc::clone(&stop_flag));
@@ -39,6 +40,8 @@ pub fn run() {
             println!("id name Wukong (Rust) {}", VERSION);
             println!("id author Code Monkey King");
             println!("option name Hash type spin default 16 min 4 max 128");
+            println!("option name OwnBook type check default true");
+            println!("option name BookFile type string default book.txt");
             println!("uciok");
         } else if command == "isready" {
             println!("readyok");
@@ -117,6 +120,20 @@ fn handle_setoption(engine: &mut Engine, rest: &str) {
     if name.eq_ignore_ascii_case("hash") {
         if let Ok(mb) = value.trim().parse::<u32>() {
             engine.set_hash_size(mb);
+        }
+    } else if name.eq_ignore_ascii_case("ownbook") {
+        engine.set_own_book(value.trim().eq_ignore_ascii_case("true"));
+    } else if name.eq_ignore_ascii_case("bookfile") && !value.trim().is_empty() {
+        engine.set_book_file(value.trim());
+    }
+}
+
+/// Loads `opening_book.txt` or `book.txt` from the working directory when
+/// present, so a packaged engine finds its book without any configuration.
+fn load_default_book(engine: &mut Engine) {
+    for candidate in ["opening_book.txt", "book.txt"] {
+        if std::path::Path::new(candidate).is_file() && engine.set_book_file(candidate) {
+            return;
         }
     }
 }

@@ -14,15 +14,19 @@
 // obscure the correspondence with the JavaScript original.
 #![allow(clippy::needless_range_loop)]
 
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use crate::book::Book;
+
+pub mod book;
 pub mod ffi;
 pub mod uci;
 
 /// Engine version, reported over UCI and by the C API.
-pub const VERSION: &str = "1.0";
+pub const VERSION: &str = "1.1";
 
 /// Starting position.
 pub const START_FEN: &str = "rnbakabnr/9/1c5c1/p1p1p1p1p/9/9/P1P1P1P1P/1C5C1/9/RNBAKABNR w - - 0 1";
@@ -499,6 +503,9 @@ pub struct Engine {
     stop_flag: Arc<AtomicBool>,
     time_control: TimeControl,
 
+    book: Option<Book>,
+    own_book: bool,
+
     verbose: bool,
 }
 
@@ -536,6 +543,8 @@ impl Engine {
             stop_deadline: None,
             stop_flag: Arc::new(AtomicBool::new(false)),
             time_control: TimeControl::default(),
+            book: None,
+            own_book: true,
             verbose: false,
         };
         engine.init_random_keys();
@@ -579,6 +588,66 @@ impl Engine {
         }
     }
 
+    /// Loads an opening book. Returns `false` (keeping the previous book) when
+    /// the file cannot be read or contains no lines.
+    pub fn set_book_file(&mut self, path: &str) -> bool {
+        match Book::load(Path::new(path)) {
+            Ok(book) if !book.is_empty() => {
+                if self.verbose {
+                    println!("info string loaded book {} ({} lines)", path, book.len());
+                }
+                self.book = Some(book);
+                true
+            }
+            Ok(_) => {
+                if self.verbose {
+                    println!("info string book {} has no lines", path);
+                }
+                false
+            }
+            Err(error) => {
+                if self.verbose {
+                    println!("info string cannot load book {}: {}", path, error);
+                }
+                false
+            }
+        }
+    }
+
+    /// Uses a book that was built in memory.
+    pub fn set_book(&mut self, book: Book) {
+        self.book = Some(book);
+    }
+
+    pub fn book(&self) -> Option<&Book> {
+        self.book.as_ref()
+    }
+
+    /// Enables or disables book probing (enabled by default; a book must be
+    /// loaded for it to have any effect).
+    pub fn set_own_book(&mut self, enabled: bool) {
+        self.own_book = enabled;
+    }
+
+    pub fn own_book(&self) -> bool {
+        self.own_book
+    }
+
+    /// Returns the book move for the current position, if one is available and
+    /// legal.
+    fn book_move(&self) -> Option<u32> {
+        if !self.own_book {
+            return None;
+        }
+        let book = self.book.as_ref()?;
+        let history: Vec<String> = self
+            .move_stack
+            .iter()
+            .map(|undo| move_to_string(undo.mv))
+            .collect();
+        let candidate = book.probe(&history)?;
+        self.move_from_string(candidate)
+    }
     /* ---------------------- accessors ---------------------- */
 
     pub fn side(&self) -> u8 {
@@ -1684,6 +1753,14 @@ impl Engine {
 
         self.clear_search();
         self.stop_deadline = deadline;
+
+        if let Some(book_move) = self.book_move() {
+            if self.verbose {
+                println!("info string book move {}", move_to_string(book_move));
+                println!("bestmove {}", move_to_string(book_move));
+            }
+            return book_move;
+        }
 
         let max_depth = depth.max(1);
         let mut last_best_move = 0u32;
