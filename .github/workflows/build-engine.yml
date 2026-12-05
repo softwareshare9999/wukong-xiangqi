@@ -1,0 +1,242 @@
+name: Build engine binaries
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  # ---------------------------------------------------------------- desktop
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: windows-x64
+            os: windows-latest
+            target: x86_64-pc-windows-msvc
+            bin: wukong-engine.exe
+            lib: wukong_xiangqi.dll
+            run_tests: true
+          - name: windows-x86
+            os: windows-latest
+            target: i686-pc-windows-msvc
+            bin: wukong-engine.exe
+            lib: wukong_xiangqi.dll
+          - name: linux-x64
+            os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            bin: wukong-engine
+            lib: libwukong_xiangqi.so
+            run_tests: true
+          - name: linux-x64-static
+            os: ubuntu-latest
+            target: x86_64-unknown-linux-musl
+            bin: wukong-engine
+            lib: ""
+          - name: linux-arm64
+            os: ubuntu-latest
+            target: aarch64-unknown-linux-gnu
+            bin: wukong-engine
+            lib: libwukong_xiangqi.so
+            cross_packages: gcc-aarch64-linux-gnu
+          - name: macos-arm64
+            os: macos-14
+            target: aarch64-apple-darwin
+            bin: wukong-engine
+            lib: libwukong_xiangqi.dylib
+            run_tests: true
+          - name: macos-x64
+            os: macos-14
+            target: x86_64-apple-darwin
+            bin: wukong-engine
+            lib: libwukong_xiangqi.dylib
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust and target
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustup target add "${{ matrix.target }}"
+          rustc --version
+          cargo --version
+
+      - name: Install cross linker
+        if: matrix.cross_packages != ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ${{ matrix.cross_packages }}
+
+      - name: Run tests
+        if: matrix.run_tests
+        shell: bash
+        working-directory: engine-rs
+        run: cargo test --release
+
+      - name: Build release
+        shell: bash
+        working-directory: engine-rs
+        run: |
+          set -euo pipefail
+          target="${{ matrix.target }}"
+
+          # musl targets cannot produce a cdylib, so only build the binary.
+          args=(build --release --target "$target")
+          if [[ "$target" == *-musl ]]; then
+            args+=(--bin wukong-engine)
+          fi
+
+          case "$target" in
+            aarch64-unknown-linux-gnu)
+              export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc
+              ;;
+          esac
+
+          cargo "${args[@]}"
+
+      - name: Stage artifacts
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="dist/${{ matrix.name }}"
+          mkdir -p "$out"
+          release="engine-rs/target/${{ matrix.target }}/release"
+          cp "$release/${{ matrix.bin }}" "$out/"
+          if [[ -n "${{ matrix.lib }}" ]]; then
+            cp "$release/${{ matrix.lib }}" "$out/"
+          fi
+          cp engine-rs/README.md "$out/README.md"
+          ls -l "$out"
+
+      - name: Upload ${{ matrix.name }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: engine-${{ matrix.name }}
+          path: dist/${{ matrix.name }}
+          if-no-files-found: error
+          retention-days: 7
+
+  # ---------------------------------------------------------------- android
+  android:
+    name: android
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Android NDK
+        id: ndk
+        uses: nttld/setup-ndk@v1
+        with:
+          ndk-version: r26d
+
+      - name: Install Rust and Android targets
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustup target add \
+            aarch64-linux-android \
+            armv7-linux-androideabi \
+            x86_64-linux-android \
+            i686-linux-android
+
+      - name: Install cargo-ndk
+        shell: bash
+        run: cargo install cargo-ndk --locked
+
+      - name: Build Android libraries
+        shell: bash
+        working-directory: engine-rs
+        env:
+          ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
+          ANDROID_NDK_ROOT: ${{ steps.ndk.outputs.ndk-path }}
+        run: |
+          set -euo pipefail
+          cargo ndk \
+            --platform 21 \
+            -t arm64-v8a -t armeabi-v7a -t x86_64 -t x86 \
+            -o ../dist/android \
+            build --release
+          find ../dist/android -type f -name '*.so' -print
+
+      - name: Upload android
+        uses: actions/upload-artifact@v4
+        with:
+          name: engine-android
+          path: dist/android
+          if-no-files-found: error
+          retention-days: 7
+
+  # ---------------------------------------------------------------- package
+  package:
+    name: package
+    needs: [build, android]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download all engine artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: engine-*
+          path: bundle
+
+      - name: Zip everything into one archive
+        id: archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' engine-rs/Cargo.toml | head -n1)
+          name="wukong-xiangqi-engine-${version}"
+
+          mkdir -p "$name"
+          shopt -s nullglob
+          for dir in bundle/*; do
+            dest="$name/$(basename "$dir" | sed 's/^engine-//')"
+            mv "$dir" "$dest"
+          done
+
+          (cd "$name" && find . -type f -exec sha256sum {} + | sort -k2 > SHA256SUMS.txt)
+
+          zip -r -9 "${name}.zip" "$name"
+          unzip -l "${name}.zip"
+
+          echo "archive=${name}.zip" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Upload combined archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.archive.outputs.archive }}
+          path: ${{ steps.archive.outputs.archive }}
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Attach archive to release
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="${GITHUB_REF_NAME}"
+          gh release view "$tag" >/dev/null 2>&1 || \
+            gh release create "$tag" --title "$tag" --generate-notes
+          gh release upload "$tag" "${{ steps.archive.outputs.archive }}" --clobber
